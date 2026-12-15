@@ -1,0 +1,19 @@
+{
+  "name": "tutor-socratico",
+  "version": "1.0.0",
+  "description": "Chat con un tutor socrático basado en Claude: guía al estudiante con preguntas en lugar de darle la respuesta.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "latest",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1",
+    "express-rate-limit": "^7.4.1"
+  }
+}
