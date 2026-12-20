@@ -11,58 +11,37 @@ Chat web en el que Claude actúa como tutor socrático: no da la respuesta, guí
 | `public/` | La página del chat (HTML, CSS y JS, sin compilación). |
 | `.env.example` | Plantilla de configuración. |
 | `deploy/nginx-tutor.conf` | Configuración de nginx para el droplet. |
+| `.github/workflows/deploy.yml` | Despliegue automático al droplet en cada push a `main`. |
 
-## Despliegue en el droplet de DigitalOcean (Ubuntu)
+## Despliegue en el droplet (GitHub Actions)
 
-Se asume que entras por SSH como un usuario con `sudo`.
+Cada `git push` a `main` publica el tutor en el droplet de forma automática: `.github/workflows/deploy.yml` copia los archivos por SSH a `/var/www/tutor`, instala dependencias y reinicia la app con pm2. También se puede lanzar a mano desde la pestaña **Actions** de GitHub (botón *Run workflow*).
 
-### 1. Instalar Node.js 20 o superior, nginx y pm2
+### Preparación (una sola vez)
 
-```bash
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt-get install -y nodejs nginx
-sudo npm install -g pm2
-node -v   # debe mostrar v22.x
-```
+**En GitHub** (Settings → Secrets and variables → Actions):
 
-### 2. Subir el proyecto
+| Secreto | Qué es |
+|---|---|
+| `DROPLET_HOST` | IP del droplet |
+| `DEPLOY_SSH_KEY` | Llave privada autorizada para el usuario `franz` en el droplet |
+| `DEPLOY_KNOWN_HOSTS` | Huella del droplet (`ssh-keyscan -t ed25519 IP_DEL_DROPLET`) |
 
-Desde tu PC (PowerShell), en la carpeta que contiene `tutor-socratico`:
-
-```powershell
-scp -r tutor-socratico usuario@IP_DEL_DROPLET:~/
-```
-
-(No hace falta subir `node_modules` ni `.env`.)
-
-### 3. Configurar e instalar
+**En el droplet** (como `franz`; requiere Node 20 o superior, nginx y pm2):
 
 ```bash
-cd ~/tutor-socratico
-cp .env.example .env
-nano .env            # pega tu ANTHROPIC_API_KEY
-chmod 600 .env
-npm install
-npm start            # prueba: debe decir "Tutor socrático en http://localhost:3000"
+nano /var/www/tutor/.env        # copia de .env.example con tu ANTHROPIC_API_KEY
+chmod 600 /var/www/tutor/.env
+pm2 startup systemd             # ejecuta el comando sudo que te muestre
 ```
 
-Detén la prueba con `Ctrl + C`.
+El `.env` vive solo en el servidor: los despliegues nunca lo tocan ni lo suben a GitHub.
 
-### 4. Dejarlo corriendo siempre con pm2
-
-```bash
-pm2 start server.js --name tutor
-pm2 save
-pm2 startup          # ejecuta el comando que te muestre para que arranque al reiniciar
-```
-
-Comandos útiles: `pm2 logs tutor` (ver uso y errores), `pm2 restart tutor` (tras cambiar `prompt.js` o `.env`).
-
-### 5. nginx y HTTPS
+### nginx y HTTPS (una sola vez)
 
 ```bash
-sudo cp deploy/nginx-tutor.conf /etc/nginx/sites-available/tutor
-sudo nano /etc/nginx/sites-available/tutor     # pon tu dominio
+sudo cp /var/www/tutor/deploy/nginx-tutor.conf /etc/nginx/sites-available/tutor
+sudo nano /etc/nginx/sites-available/tutor     # pon tu subdominio en server_name
 sudo ln -s /etc/nginx/sites-available/tutor /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
 
@@ -70,13 +49,19 @@ sudo apt-get install -y certbot python3-certbot-nginx
 sudo certbot --nginx -d tutor.tudominio.com
 ```
 
-Si no tienes dominio, puedes entrar por `http://IP_DEL_DROPLET` usando `server_name _;` en la configuración, pero sin HTTPS.
-
 Si el firewall `ufw` está activo: `sudo ufw allow 'Nginx Full'`.
+
+### Comandos útiles en el droplet
+
+- `pm2 status`: ver si el tutor está corriendo.
+- `pm2 logs tutor`: ver el uso de tokens y los errores.
+- `pm2 restart tutor`: aplicar cambios en `.env` (los cambios de código llegan con cada push).
+
+Cada despliegue reinicia la app y las conversaciones abiertas se pierden: conviene publicar fuera del horario de clases.
 
 ## Ajustes frecuentes
 
-- **Comportamiento del tutor:** edita `SYSTEM_PROMPT` en `prompt.js` y reinicia (`pm2 restart tutor`).
+- **Comportamiento del tutor:** edita `SYSTEM_PROMPT` en `prompt.js`, haz commit y push: el despliegue reinicia el tutor solo.
 - **Costo:** cambia `MODEL` en `.env`. Opus 5.5 es el más capaz; Sonnet 5.5 y Haiku 5.5 son más baratos. El nivel `EFFORT` (`low`, `medium`, `high`) también influye en costo y tiempo de respuesta.
 - **Límites:** `MESSAGES_PER_10_MIN`, `DAILY_LIMIT`, `MAX_TURNS` en `.env`. Si toda la clase entra desde el mismo laboratorio (misma IP pública), sube `MESSAGES_PER_10_MIN`.
 - En la consola de Anthropic conviene fijar un **límite de gasto mensual** como protección adicional.

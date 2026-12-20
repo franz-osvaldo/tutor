@@ -1,0 +1,86 @@
+# Publica el tutor en el droplet cada vez que hay un push a main.
+# También se puede lanzar a mano desde la pestaña Actions ("Run workflow").
+#
+# Secretos necesarios (Settings → Secrets and variables → Actions):
+#   DROPLET_HOST        IP del droplet
+#   DEPLOY_SSH_KEY      llave privada autorizada para el usuario franz
+#   DEPLOY_KNOWN_HOSTS  huella del droplet (salida de ssh-keyscan)
+#
+# El archivo .env con la clave de la API vive solo en el servidor y nunca se toca.
+
+name: Desplegar al droplet
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Si hay dos push seguidos, el segundo espera a que termine el primero.
+concurrency:
+  group: deploy-tutor
+  cancel-in-progress: false
+
+env:
+  DEPLOY_USER: franz
+  DEPLOY_PATH: /var/www/tutor
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Preparar la conexión SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Copiar archivos al droplet
+        env:
+          HOST: ${{ secrets.DROPLET_HOST }}
+        run: |
+          rsync -az --delete \
+            --exclude '.env' \
+            --exclude 'node_modules/' \
+            --exclude '.git/' \
+            --exclude '.github/' \
+            -e "ssh -i ~/.ssh/id_deploy" \
+            ./ "$DEPLOY_USER@$HOST:$DEPLOY_PATH/"
+
+      - name: Instalar dependencias y reiniciar el tutor
+        env:
+          HOST: ${{ secrets.DROPLET_HOST }}
+        run: |
+          ssh -i ~/.ssh/id_deploy "$DEPLOY_USER@$HOST" "DEPLOY_PATH=$DEPLOY_PATH bash -l -s" <<'EOF'
+          set -e
+          # Si Node se instaló con nvm, cargarlo (en sesiones no interactivas no se carga solo).
+          export NVM_DIR="$HOME/.nvm"
+          [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+          cd "$DEPLOY_PATH"
+          test -f .env || { echo "Falta $DEPLOY_PATH/.env en el servidor"; exit 1; }
+          npm ci --omit=dev --no-audit --no-fund
+          if pm2 describe tutor > /dev/null 2>&1; then
+            pm2 reload tutor --update-env
+          else
+            pm2 start server.js --name tutor
+          fi
+          pm2 save
+          # Comprobar que el tutor quedó respondiendo.
+          PORT=$(grep -E '^PORT=' .env | cut -d= -f2 | tr -dc '0-9')
+          sleep 2
+          curl -fsS "http://127.0.0.1:${PORT:-3000}/api/config" > /dev/null
+          echo "El tutor responde correctamente en el puerto ${PORT:-3000}."
+          EOF
+
+      - name: Borrar la llave del runner
+        if: always()
+        run: rm -f ~/.ssh/id_deploy
